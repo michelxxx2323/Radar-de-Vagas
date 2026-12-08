@@ -106,6 +106,9 @@
   .chip.rec::before { content: ""; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; background: var(--oferta); }
   .chip.rec.avaliar::before { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
   .rascunho td { background: var(--surface-2); }
+  /* "Tenho interesse" (08/12/2026): a vaga vai para a aba de mesmo nome */
+  button.interesse.marcado { border-color: var(--atraso); color: var(--atraso); font-weight: 600; }
+  .chip.saiu { background: var(--surface-2); color: var(--muted); margin-left: 6px; cursor: help; }
   /* Perfil 1 (Brasil) e Perfil 2 (internacional, em dólar): cor própria em chip, linha e cartão */
   .chip.p-br { background: var(--p1-bg); color: var(--p1); font-weight: 600; }
   .chip.p-intl { background: var(--p2-bg); color: var(--p2); font-weight: 600; }
@@ -168,14 +171,15 @@
 <script>
 const STATUS = { enviada: "Enviada", entrevista: "Entrevista", oferta: "Oferta", recusada: "Recusada", encerrada: "Encerrada" };
 const ABAS = [{ id: "candidaturas", rotulo: "Candidaturas" }, { id: "vagas", rotulo: "Vagas de hoje" },
+              { id: "interesse", rotulo: "Tenho interesse" },
               { id: "lacunas", rotulo: "Lacunas" }, { id: "coletores", rotulo: "Coletores" }];
 
 let dados = { vagas: [], candidaturas: [], relatorio: "", pc_visto_em: "", lacunas: {}, lacunas_revisao: {},
-              descartes: [], motivos_descarte: [], coletores: {} };
+              descartes: [], motivos_descarte: [], coletores: {}, interesses: [] };
 let filtroLacunas = { ver: "provaveis" };
 // linha aberta na aba Lacunas: { termo, modo: "tenho" | "exemplos", nota }
 let lacunaAberta = null;
-// descarte aberto na aba Vagas de hoje: { link, motivo, nota }
+// descarte aberto na aba Vagas de hoje ou Tenho interesse: { link, motivo, nota }
 let descarte = null;
 // termo bem mais citado nas vagas com gap crítico do que nas sem (mesmo corte do lacunas.py)
 const DIF_SUSPEITO = 8;
@@ -280,6 +284,8 @@ function haQuantoTempo(iso) {
 function dataDoNome(nome) { return (nome || "").replace(/^vagas_(triadas|intl)_/, "").replace(".csv", ""); }
 function dataRelatorio() { return dataDoNome(dados.relatorio); }
 function perfilVaga(v) { return v.perfil || "br"; }
+// vaga do dia ainda sem decisão: nem enviada, nem descartada, nem na aba Tenho interesse
+function pendente(v) { return !v.status && !v.descartada && !v.interesse; }
 // cada vaga traz o nome do próprio relatório (sincronizar.py, 07/11/2026); as
 // sincronizadas antes disso caem no relatório do Perfil 1
 function relatorioDaVaga(v) { return v.relatorio || dados.relatorio; }
@@ -352,7 +358,8 @@ function cand(status) { return dados.candidaturas.filter(c => status.includes(c.
 function desenharAbas() {
   const contas = {
     candidaturas: cand(["enviada", "entrevista", "oferta"]).length,
-    vagas: dados.vagas.filter(v => v.recomendacao === "aplicar_agora" && !v.status && !v.descartada).length,
+    vagas: dados.vagas.filter(v => v.recomendacao === "aplicar_agora" && pendente(v)).length,
+    interesse: (dados.interesses || []).length,
     lacunas: suspeitosLacunas().filter(l => !revisao(l.termo)).length,
     coletores: Object.values(dados.coletores || {}).reduce((n, c) => n + problemas(c).length, 0),
   };
@@ -366,7 +373,8 @@ document.getElementById("abas").addEventListener("click", e => {
 });
 
 function desenhar() {
-  document.getElementById("conteudo").innerHTML = aba === "vagas" ? abaVagas() : aba === "lacunas" ? abaLacunas()
+  document.getElementById("conteudo").innerHTML = aba === "vagas" ? abaVagas() : aba === "interesse" ? abaInteresse()
+    : aba === "lacunas" ? abaLacunas()
     : aba === "coletores" ? abaColetores() : abaCandidaturas();
 }
 
@@ -590,7 +598,7 @@ function abaVagas() {
     (f.rec === "todas" || v.recomendacao === f.rec) &&
     (f.perfil === "todos" || perfilVaga(v) === f.perfil) &&
     (f.trilha === "todas" || v.trilha === f.trilha) &&
-    (!f.esconder || (!v.status && !v.descartada)) &&
+    (!f.esconder || pendente(v)) &&
     (!f.novas || ehNova(v)) &&
     (!busca || `${v.titulo} ${v.empresa}`.toLowerCase().includes(busca)));
   const novas = lista.filter(ehNova).length;
@@ -602,7 +610,7 @@ function abaVagas() {
       <option value="todas" ${f.rec === "todas" ? "selected" : ""}>As duas</option>
     </select>
     ${seletorTrilha()}
-    <label class="sub"><input type="checkbox" id="esconder" ${f.esconder ? "checked" : ""}> Esconder enviadas e descartadas</label>
+    <label class="sub"><input type="checkbox" id="esconder" ${f.esconder ? "checked" : ""}> Esconder enviadas, descartadas e de interesse</label>
     <label class="sub"><input type="checkbox" id="novas" ${f.novas ? "checked" : ""}> Só as novas</label>
     <label class="sub"><input type="checkbox" id="descartadas" ${f.descartadas ? "checked" : ""}> Ver descartadas (${dados.descartes.length})</label>
     <span class="sub">${lista.length} vaga(s)${novas ? ` · ${novas} nova(s)` : ""}</span></div>`;
@@ -629,8 +637,9 @@ function abaVagas() {
         : v.descartada ? `<span class="chip s-encerrada" title="${esc(v.descartada)}">Descartada</span>
             <button class="discreto" data-acao="desfazer-descarte" data-link="${esc(v.link)}">Desfazer</button>`
         : `<button class="primario" data-acao="ja-enviei" data-link="${esc(v.link)}">Já enviei</button>
+           ${botaoInteresse(v)}
            <button data-acao="abrir-descarte" data-link="${esc(v.link)}">Descartar</button>`}</td></tr>${
-      descarte && descarte.link === v.link ? linhaDescarte() : ""}`).join("");
+      descarte && descarte.link === v.link ? linhaDescarte(7) : ""}`).join("");
   const mais = lista.length > f.limite ? `<div class="barra" style="justify-content:center;margin-top:12px">
     <button data-acao="mais">Mostrar mais (${lista.length - f.limite})</button></div>` : "";
   return topo + `<div class="rolagem"><table class="tabela"><thead><tr><th class="num">Nota</th><th>Vaga</th>
@@ -654,7 +663,7 @@ function seletorTrilha() {
 // um cartão por perfil (e "Os dois"): quantas vagas pendentes cada um tem hoje
 function cartoesPerfil() {
   const f = filtroVagas;
-  const pend = p => dados.vagas.filter(v => (p === "todos" || perfilVaga(v) === p) && !v.status && !v.descartada);
+  const pend = p => dados.vagas.filter(v => (p === "todos" || perfilVaga(v) === p) && pendente(v));
   const conta = (p, r) => pend(p).filter(v => v.recomendacao === r).length;
   const cartao = (p, nome, desc) => {
     const d = p === "todos" ? "" : dataPerfil(p);
@@ -667,8 +676,8 @@ function cartoesPerfil() {
     cartao("todos", "Os dois perfis", "Tudo numa lista só")}</div>`;
 }
 
-function linhaDescarte() {
-  return `<tr class="rascunho"><td colspan="7">
+function linhaDescarte(colunas) {
+  return `<tr class="rascunho"><td colspan="${colunas}">
     <div class="sub" style="margin-bottom:6px">Por que descartar? O motivo fica salvo para a gente analisar depois.</div>
     <div class="acoes">${dados.motivos_descarte.map(m => `<button class="${descarte.motivo === m ? "primario" : ""}"
       data-acao="motivo" data-motivo="${esc(m)}">${esc(m)}</button>`).join("")}</div>
@@ -676,6 +685,42 @@ function linhaDescarte() {
       <button class="primario" data-acao="confirmar-descarte" ${descarte.motivo ? "" : "disabled"}>Descartar</button>
       <button class="discreto" data-acao="cancelar-descarte">Cancelar</button></div></td></tr>`;
 }
+// --- Tenho interesse (pedido do Michel, 08/12/2026) ------------------------------
+// o botão alterna: marca a vaga (vai para a aba) ou, já marcada, tira da aba
+function botaoInteresse(v) {
+  return v.interesse
+    ? `<button class="interesse marcado" data-acao="desfazer-interesse" data-link="${esc(v.link)}" title="Está na aba Tenho interesse. Clique para tirar.">★ Tenho interesse</button>`
+    : `<button class="interesse" data-acao="interesse" data-link="${esc(v.link)}" title="Guardar na aba Tenho interesse para candidatar depois">☆ Tenho interesse</button>`;
+}
+// a vaga guardada, com os dados de hoje quando ela ainda está no relatório
+function vagaDoInteresse(i) { return dados.vagas.find(v => v.link === i.link) || i; }
+function abaInteresse() {
+  const lista = [...(dados.interesses || [])].sort((a, b) => (b.em || "").localeCompare(a.em || ""));
+  const explica = `<div class="barra"><span class="sub">Vagas que você marcou com “Tenho interesse” para candidatar depois.
+    Elas ficam aqui mesmo quando saem do relatório do dia. “Já enviei” leva a vaga para Candidaturas; “Descartar” e “Tirar” tiram daqui.</span></div>`;
+  if (!lista.length) return explica + `<div class="vazio">Nenhuma vaga aqui ainda. Use “☆ Tenho interesse” numa vaga de hoje.</div>`;
+  const hoje = new Set(dados.vagas.map(v => v.link));
+  const linhas = lista.map(i => {
+    const v = vagaDoInteresse(i);
+    return `<tr class="perfil-${esc(perfilVaga(v))}">
+      <td class="sub">${dataBR(i.em)}</td>
+      <td class="num"><span class="nota">${nota(v.nota_fit)}</span></td>
+      <td class="vaga">${/^https?:/.test(v.link) ? `<a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.titulo)}</a>` : esc(v.titulo)}${chipRec(v.recomendacao)}${
+        hoje.has(i.link) ? "" : `<span class="chip saiu" title="A vaga não veio no último relatório: pode ter fechado. Confira o link antes de se candidatar.">fora do relatório de hoje</span>`}
+        <div class="sub">${esc(v.empresa)}${v.salario ? " · " + esc(v.salario) : ""}${v.trilha ? " · " + esc(TRILHA[v.trilha] || v.trilha) : ""}</div></td>
+      <td>${chipPerfil(perfilVaga(v))}</td>
+      <td class="sub">${esc(nomeFonte(v.fonte || ""))}</td>
+      <td class="sub">${esc(v.cidade || (v.remoto === "True" ? "Remoto" : ""))}</td>
+      <td class="num" style="white-space:nowrap">
+        <button class="primario" data-acao="ja-enviei" data-link="${esc(i.link)}">Já enviei</button>
+        <button data-acao="abrir-descarte" data-link="${esc(i.link)}">Descartar</button>
+        <button class="discreto" data-acao="desfazer-interesse" data-link="${esc(i.link)}" title="Tirar desta aba sem descartar">Tirar</button></td></tr>${
+      descarte && descarte.link === i.link ? linhaDescarte(7) : ""}`;
+  }).join("");
+  return explica + `<div class="rolagem"><table class="tabela"><thead><tr><th>Marcada em</th><th class="num">Nota</th><th>Vaga</th>
+    <th>Perfil</th><th>Fonte</th><th>Local</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>`;
+}
+
 function listaDescartes() {
   const ds = [...dados.descartes].sort((a, b) => (b.em || "").localeCompare(a.em || ""));
   if (!ds.length) return `<div class="vazio">Nenhuma vaga descartada ainda.</div>`;
@@ -733,8 +778,16 @@ conteudo.addEventListener("click", async e => {
     if (acao === "fechar-lacuna") { lacunaAberta = null; desenhar(); return; }
     if (acao === "ja-enviei") {
       b.disabled = true;
-      await api("/api/candidatura", dados.vagas.find(x => x.link === b.dataset.link));
+      // na aba Tenho interesse, a vaga pode já ter saído do relatório: vale a cópia guardada
+      await api("/api/candidatura", dados.vagas.find(x => x.link === b.dataset.link)
+        || (dados.interesses || []).find(x => x.link === b.dataset.link));
       aviso("Marcada como enviada — está na aba Candidaturas.");
+    } else if (acao === "interesse") {
+      b.disabled = true;
+      await api("/api/interesse", { link: b.dataset.link }); aviso("Guardada na aba Tenho interesse.");
+    } else if (acao === "desfazer-interesse") {
+      b.disabled = true;
+      await api("/api/desfazer-interesse", { link: b.dataset.link }); aviso("Tirada da aba Tenho interesse.");
     } else if (acao === "confirmar-descarte") {
       b.disabled = true;
       await api("/api/descartar", descarte); descarte = null; aviso("Vaga descartada.");

@@ -1528,6 +1528,85 @@ def test_intl_coletores_novos():
     print("OK  test_intl_coletores_novos")
 
 
+def test_himalayas_limite_de_requisicoes():
+    """Himalayas (23/11/2026): 22 de 31 buscas tomaram 429. As chamadas saem
+    uma por vez com intervalo, o 429 espera o Retry-After (pausa que vale para
+    todas as buscas) e tenta de novo; 429 seguido bloqueia a rodada e página
+    seguinte que falha não perde as vagas das anteriores."""
+    import requests as _rq
+
+    from collectors import himalayas
+
+    class _Relogio:  # time falso: sleep avança o relógio
+        def __init__(self):
+            self.t, self.dormiu = 1000.0, []
+
+        def monotonic(self):
+            return self.t
+
+        def sleep(self, s):
+            self.dormiu.append(s)
+            self.t += s
+
+    class _Resp429(_FakeResp):
+        def __init__(self, retry_after=None):
+            super().__init__({}, 429)
+            self.headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+
+    def _pagina(n, nome):
+        return _FakeResp({"jobs": [{"title": "Revenue Operations Manager", "companyName": f"{nome}{i}",
+                                    "locationRestrictions": [], "guid": f"https://himalayas.app/{nome}{i}",
+                                    "description": "x"} for i in range(n)]})
+
+    try:
+        # intervalo entre chamadas e Retry-After respeitado
+        himalayas.resetar()
+        relogio = _Relogio()
+        chamadas = []
+
+        def fake_get(url, params=None, headers=None, timeout=None):
+            chamadas.append((relogio.t, params["page"]))
+            return [_pagina(20, "a"), _Resp429(7), _pagina(3, "b")][len(chamadas) - 1]
+
+        with patch("collectors.himalayas.requests.get", side_effect=fake_get), \
+                patch("collectors.himalayas.time", relogio):
+            jobs = himalayas.fetch_himalayas("revops", max_pages=3)
+        assert len(jobs) == 23 and [p for _, p in chamadas] == [1, 2, 2]
+        assert chamadas[1][0] - chamadas[0][0] >= himalayas.INTERVALO_S
+        assert chamadas[2][0] - chamadas[1][0] >= 7  # esperou o Retry-After
+
+        # 429 em todas as tentativas na página 2: ficam as vagas da 1ª e a
+        # rodada é bloqueada; a busca seguinte desiste sem chamar a API
+        himalayas.resetar()
+        relogio = _Relogio()
+        respostas = iter([_pagina(20, "c"), _Resp429(), _Resp429(), _Resp429()])
+        with patch("collectors.himalayas.requests.get", side_effect=lambda *a, **k: next(respostas)) as m, \
+                patch("collectors.himalayas.time", relogio):
+            jobs = himalayas.fetch_himalayas("revops", max_pages=3)
+            assert len(jobs) == 20 and m.call_count == 4
+            assert relogio.dormiu and sum(relogio.dormiu) >= 20 + 40  # sem Retry-After: 20 s e 40 s
+            try:
+                himalayas.fetch_himalayas("clay", max_pages=3)
+                raise AssertionError("devia falhar")
+            except _rq.HTTPError as e:
+                assert "bloqueou" in str(e)
+            assert m.call_count == 4
+
+        # Retry-After longo (bloqueio do IP): desiste na hora, sem esperar
+        himalayas.resetar()
+        relogio = _Relogio()
+        with patch("collectors.himalayas.requests.get", return_value=_Resp429(3600)) as m, \
+                patch("collectors.himalayas.time", relogio):
+            try:
+                himalayas.fetch_himalayas("revops")
+                raise AssertionError("devia falhar")
+            except _rq.HTTPError:
+                pass
+        assert m.call_count == 1 and sum(relogio.dormiu) < 60
+    finally:
+        himalayas.resetar()
+
+
 def test_intl_elegibilidade_e_regras():
     import perfil_intl as pi
 
@@ -2695,6 +2774,101 @@ def test_coletor_puente():
     assert 'puente: "Puente"' in html
     print("OK  test_coletor_puente")
 
+
+def test_painel_tenho_interesse():
+    """08/12/2026: botão "Tenho interesse" nas vagas de hoje (além de "Já
+    enviei" e "Descartar"); a vaga vai para a aba "Tenho interesse", com uma
+    cópia dos dados que sobrevive à troca das vagas do dia, e sai de lá quando
+    é enviada, descartada ou tirada. O PC ganha a cópia output/interesses.json."""
+    import importlib.util
+
+    import sincronizar as sinc
+
+    raiz = Path(__file__).parent
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        env = {"SQLITE_PATH": str(out / "nuvem.db"), "PAINEL_SENHA": "s3nha", "PAINEL_TOKEN": "tok",
+               "SEGREDO": "x" * 32}
+        with patch.dict(os.environ, env):
+            os.environ.pop("DATABASE_URL", None)
+            os.environ.pop("POSTGRES_URL", None)
+            spec = importlib.util.spec_from_file_location("painel_interesse", raiz / "web" / "api" / "index.py")
+            web = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(web)
+            nav = web.criar_app().test_client()
+            pc_cliente = web.criar_app().test_client()
+
+            class _NuvemTeste(sinc.Nuvem):
+                def __init__(self):
+                    pass
+
+                def _req(self, metodo, caminho, json=None):
+                    r = pc_cliente.open(caminho, method=metodo, json=json, headers={"Authorization": "Bearer tok"})
+                    assert r.status_code == 200, (caminho, r.get_json())
+                    return r.get_json()
+
+            vaga = lambda n, titulo, empresa, rec="aplicar_agora": {
+                "recomendacao": rec, "nota_fit": "8.0", "titulo": titulo, "empresa": empresa, "fonte": "gupy",
+                "link": f"https://x/{n}", "descricao": ""}
+            _montar_saida(out, [vaga(1, "Analista de RevOps", "Acme"), vaga(2, "Analista de Growth", "Beta"),
+                                vaga(3, "Business Analyst", "Gama", "avaliar")])
+            (out / "cv.txt").write_text("Ferramentas: Excel, SQL", encoding="utf-8")
+            config = {"output_dir": str(out), "cv_path": str(out / "cv.txt")}
+            nuvem = _NuvemTeste()
+            assert nav.post("/api/interesse", json={"link": "https://x/1"}).status_code == 401  # sem login
+            assert nav.post("/api/login", json={"senha": "s3nha"}).status_code == 200
+            sinc.sincronizar(config, nuvem)
+
+            # marcar: só vaga da lista de hoje; marcar duas vezes não duplica nem troca a data
+            assert nav.post("/api/interesse", json={"link": "https://nao/existe"}).status_code == 404
+            for link in ("https://x/1", "https://x/2", "https://x/3", "https://x/1"):
+                assert nav.post("/api/interesse", json={"link": link}).status_code == 200
+            p = nav.get("/api/painel").get_json()
+            assert sorted(i["titulo"] for i in p["interesses"]) == ["Analista de Growth", "Analista de RevOps",
+                                                                   "Business Analyst"]
+            acme = next(i for i in p["interesses"] if i["link"] == "https://x/1")
+            assert acme["empresa"] == "Acme" and acme["nota_fit"] == "8.0" and acme["perfil"] == "br" and acme["em"]
+            assert all(v["interesse"] for v in p["vagas"])
+
+            # "Tirar" desfaz; o PC guarda a cópia
+            assert nav.post("/api/desfazer-interesse", json={"link": "https://x/3"}).status_code == 200
+            sinc.sincronizar(config, nuvem)
+            copia = json.loads((out / "interesses.json").read_text(encoding="utf-8"))
+            assert sorted(i["link"] for i in copia) == ["https://x/1", "https://x/2"]
+
+            # a rodada seguinte troca as vagas do dia: a vaga de interesse continua na aba
+            _montar_saida(out, [vaga(4, "Analista de Marketplace", "Delta")])
+            sinc.sincronizar(config, nuvem)
+            p = nav.get("/api/painel").get_json()
+            assert [v["link"] for v in p["vagas"]] == ["https://x/4"] and not p["vagas"][0]["interesse"]
+            assert sorted(i["link"] for i in p["interesses"]) == ["https://x/1", "https://x/2"]
+
+            # "Já enviei" na aba (vaga fora do relatório, com a cópia guardada) vira candidatura e sai da aba
+            assert nav.post("/api/candidatura", json=acme).status_code == 200
+            p = nav.get("/api/painel").get_json()
+            assert [c["titulo"] for c in p["candidaturas"]] == ["Analista de RevOps"]
+            assert p["candidaturas"][0]["status"] == "enviada"
+            assert [i["link"] for i in p["interesses"]] == ["https://x/2"]
+            # "Descartar" na aba funciona mesmo com a vaga fora da lista de hoje, e tira da aba
+            assert nav.post("/api/descartar", json={"link": "https://x/2", "motivo": "Salário baixo"}).status_code == 200
+            p = nav.get("/api/painel").get_json()
+            assert p["interesses"] == []
+            assert [(d["titulo"], d["empresa"], d["motivo"]) for d in p["descartes"]] == \
+                [("Analista de Growth", "Beta", "Salário baixo")]
+
+    # o painel: aba nova, o botão ao lado de "Já enviei" e "Descartar" e o filtro de pendentes
+    html = (raiz / "web" / "index.html").read_text(encoding="utf-8")
+    assert '{ id: "interesse", rotulo: "Tenho interesse" }' in html
+    assert "function abaInteresse()" in html and 'aba === "interesse" ? abaInteresse()' in html
+    vagas = html.split("function abaVagas()", 1)[1].split("function seletorTrilha()", 1)[0]
+    assert vagas.index('data-acao="ja-enviei"') < vagas.index("${botaoInteresse(v)}") < vagas.index('data-acao="abrir-descarte"')
+    assert "(!f.esconder || pendente(v))" in vagas
+    assert "function pendente(v) { return !v.status && !v.descartada && !v.interesse; }" in html
+    assert 'await api("/api/interesse"' in html and 'await api("/api/desfazer-interesse"' in html
+    assert "interesse: (dados.interesses || []).length" in html
+    print("OK  test_painel_tenho_interesse")
+
+
 if __name__ == "__main__":
     test_gupy_parsing()
     test_remotive_parsing()
@@ -2725,6 +2899,7 @@ if __name__ == "__main__":
     test_scoring_and_ranking_end_to_end()
     test_nuvem_e_sincronizar()
     test_intl_coletores_novos()
+    test_himalayas_limite_de_requisicoes()
     test_intl_elegibilidade_e_regras()
     test_intl_rodada_mock_separada()
     test_painel_perfil_intl()
@@ -2739,4 +2914,5 @@ if __name__ == "__main__":
     test_coletor_google()
     test_coletor_jobgether()
     test_coletor_puente()
+    test_painel_tenho_interesse()
     print("\nTodos os testes offline passaram.")

@@ -138,11 +138,16 @@ em `.claude/skills/radar/`) resolve isso sob demanda:
 ## Painel de candidaturas
 
 Achar a vaga é metade do trabalho; a outra é acompanhar onde já me candidatei.
-Um painel na web (pasta `web/`, publicada na Vercel, com senha) tem três abas:
+Um painel na web (pasta `web/`, publicada na Vercel, com senha) tem estas abas:
 
 - **Vagas de hoje**: as vagas "aplicar agora" e "avaliar" do relatório do dia,
-  com busca, nota e os botões "Já enviei" e "Descartar" (com o motivo, que
-  fica salvo; "Ver descartadas" mostra a contagem por motivo e a lista);
+  com busca, nota e os botões "Já enviei", "Tenho interesse" e "Descartar"
+  (com o motivo, que fica salvo; "Ver descartadas" mostra a contagem por
+  motivo e a lista);
+- **Tenho interesse**: as vagas marcadas com "Tenho interesse" para
+  candidatar depois. Ficam guardadas mesmo quando saem do relatório do dia
+  (com o aviso "fora do relatório de hoje"); "Já enviei" leva para
+  Candidaturas e "Descartar" ou "Tirar" tiram da aba;
 - **Candidaturas**: o funil enviada → entrevista → oferta / recusada /
   encerrada, com data de envio, dias desde então e anotações. Vagas de fora do
   relatório (LinkedIn, site da empresa) entram por "+ Adicionar candidatura".
@@ -157,8 +162,8 @@ Um painel na web (pasta `web/`, publicada na Vercel, com senha) tem três abas:
   gravados pelo `screen.py`.
 
 O `sincronizar.py` guarda no PC uma cópia dos descartes
-(`output/descartes.json`) e da avaliação das lacunas
-(`output/lacunas_revisao.json`).
+(`output/descartes.json`), das vagas de interesse (`output/interesses.json`)
+e da avaliação das lacunas (`output/lacunas_revisao.json`).
 
 ```
   PC (rodada diária)                                Vercel

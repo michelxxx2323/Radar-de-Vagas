@@ -6,6 +6,8 @@ testes).
 O PC conversa com isto pelo sincronizar.py, uma vez por dia, depois da coleta:
 sobe as vagas do relatório e guarda uma cópia das candidaturas. As
 candidaturas em si são registradas aqui ("Já enviei" ou "+ Adicionar").
+"Tenho interesse" guarda a vaga numa lista para candidatar depois (aba
+própria), que não some quando a lista de vagas do dia é trocada.
 
 Variáveis de ambiente (Vercel > Settings > Environment Variables):
     DATABASE_URL    Postgres (a integração da Neon preenche sozinha)
@@ -46,6 +48,9 @@ MOTIVOS_DESCARTE = [
 ]
 # avaliação de cada termo da aba Lacunas: "tenho" (vai pra lista do CV) ou "lacuna"
 AVALIACOES_LACUNA = ["tenho", "lacuna"]
+# o que fica guardado de uma vaga do dia descartada ou marcada "Tenho interesse"
+CAMPOS_COPIA = ["link", "titulo", "empresa", "fonte", "nota_fit", "recomendacao", "trilha", "cidade", "remoto",
+                "salario", "publicado_em", "perfil"]
 CAMPOS_VAGA = ["titulo", "empresa", "link", "fonte", "nota_fit", "recomendacao", "cidade", "estado",
                "remoto", "salario", "publicado_em", "perfil"]
 
@@ -55,6 +60,7 @@ CREATE TABLE IF NOT EXISTS candidaturas (link TEXT PRIMARY KEY, id TEXT UNIQUE N
 CREATE TABLE IF NOT EXISTS vagas (link TEXT PRIMARY KEY, dados TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS descartes (link TEXT PRIMARY KEY, dados TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS interesses (link TEXT PRIMARY KEY, dados TEXT NOT NULL);
 """
 
 
@@ -155,6 +161,12 @@ class Banco:
     def descartes(self) -> list[dict]:
         return [json.loads(d) for (d,) in self.executar("SELECT dados FROM descartes", todos=True)]
 
+    def interesses(self) -> list[dict]:
+        return [json.loads(d) for (d,) in self.executar("SELECT dados FROM interesses", todos=True)]
+
+    def tirar_interesse(self, link: str) -> None:
+        self.executar("DELETE FROM interesses WHERE link = %s", (link,))
+
     def meta_json(self, chave: str) -> dict:
         return json.loads(self.meta(chave) or "{}")
 
@@ -233,17 +245,20 @@ def criar_app(banco: Banco | None = None) -> Flask:
         status = {c["link"]: c.get("status", "") for c in cands}
         descartes = banco.descartes()
         descartada = {d["link"]: d.get("motivo", "") for d in descartes}
+        interesses = banco.interesses()
+        interesse = {i["link"]: i.get("em", "") for i in interesses}
         vagas = []
         for (d,) in banco.executar("SELECT dados FROM vagas", todos=True):
             v = json.loads(d)
             v["status"] = status.get(v["link"], "")
             v["descartada"] = descartada.get(v["link"], "")
+            v["interesse"] = interesse.get(v["link"], "")
             vagas.append(v)
         vagas.sort(key=lambda v: v.get("n") or 0)
         return jsonify(vagas=vagas, candidaturas=cands, relatorio=banco.meta("relatorio"),
                        pc_visto_em=banco.meta("pc_visto_em"), lacunas=banco.meta_json("lacunas"),
                        lacunas_revisao=banco.meta_json("lacunas_revisao"), descartes=descartes,
-                       coletores=banco.meta_json("coletores"),
+                       coletores=banco.meta_json("coletores"), interesses=interesses,
                        motivos_descarte=MOTIVOS_DESCARTE)
 
     @app.post("/api/candidatura")
@@ -269,6 +284,7 @@ def criar_app(banco: Banco | None = None) -> Flask:
         if (d.get("notas") or "").strip():
             campos["notas"] = d["notas"].strip()
         banco.mudar(e, "enviada", **campos)
+        banco.tirar_interesse(link)  # enviada sai da aba "Tenho interesse"
         return jsonify(ok=True)
 
     @app.post("/api/status")
@@ -297,25 +313,55 @@ def criar_app(banco: Banco | None = None) -> Flask:
         banco.mudar(e, followups=[*(e.get("followups") or []), _hoje()])
         return jsonify(ok=True)
 
+    def copia_da_vaga(link: str) -> dict:
+        """Os dados de uma vaga do dia ou, se ela já saiu da lista, os guardados
+        no "Tenho interesse"."""
+        linha = (banco.executar("SELECT dados FROM vagas WHERE link = %s", (link,), um=True)
+                 or banco.executar("SELECT dados FROM interesses WHERE link = %s", (link,), um=True))
+        if not linha:
+            abort(404, "Vaga não encontrada na lista de hoje.")
+        v = json.loads(linha[0])
+        return {k: v.get(k, "") for k in CAMPOS_COPIA}
+
     @app.post("/api/descartar")
     @navegador
     def descartar():
         """Vaga do dia descartada, com o motivo. Guarda uma cópia dos dados da
-        vaga, porque a lista de vagas do dia é trocada a cada rodada."""
+        vaga, porque a lista de vagas do dia é trocada a cada rodada. Vale
+        também para uma vaga da aba "Tenho interesse" que já saiu da lista."""
         d = request.json or {}
         link, motivo = (d.get("link") or "").strip(), (d.get("motivo") or "").strip()
         if motivo not in MOTIVOS_DESCARTE:
             abort(400, "Escolha um motivo.")
-        linha = banco.executar("SELECT dados FROM vagas WHERE link = %s", (link,), um=True)
-        if not linha:
-            abort(404, "Vaga não encontrada na lista de hoje.")
-        v = json.loads(linha[0])
-        reg = {k: v.get(k, "") for k in ["link", "titulo", "empresa", "fonte", "nota_fit", "recomendacao",
-                                           "trilha", "cidade", "remoto", "salario", "publicado_em", "perfil"]}
+        reg = copia_da_vaga(link)
         reg.update(motivo=motivo, nota=(d.get("nota") or "").strip()[:500], em=_agora())
         banco.executar("INSERT INTO descartes (link, dados) VALUES (%s, %s) "
                        "ON CONFLICT (link) DO UPDATE SET dados = excluded.dados",
                        (link, json.dumps(reg, ensure_ascii=False)))
+        banco.tirar_interesse(link)  # descartada sai da aba "Tenho interesse"
+        return jsonify(ok=True)
+
+    @app.post("/api/interesse")
+    @navegador
+    def marcar_interesse():
+        """"Tenho interesse" numa vaga do dia (pedido do Michel, 08/12/2026): a
+        vaga vai para a aba "Tenho interesse", com uma cópia dos dados, até ser
+        enviada ("Já enviei"), descartada ou tirada da lista."""
+        link = ((request.json or {}).get("link") or "").strip()
+        linha = banco.executar("SELECT dados FROM vagas WHERE link = %s", (link,), um=True)
+        if not linha:
+            abort(404, "Vaga não encontrada na lista de hoje.")
+        v = json.loads(linha[0])
+        reg = {k: v.get(k, "") for k in CAMPOS_COPIA}
+        reg["em"] = _agora()
+        banco.executar("INSERT INTO interesses (link, dados) VALUES (%s, %s) ON CONFLICT (link) DO NOTHING",
+                       (link, json.dumps(reg, ensure_ascii=False)))
+        return jsonify(ok=True)
+
+    @app.post("/api/desfazer-interesse")
+    @navegador
+    def desfazer_interesse():
+        banco.tirar_interesse((request.json or {}).get("link", ""))
         return jsonify(ok=True)
 
     @app.post("/api/desfazer-descarte")
@@ -356,6 +402,7 @@ def criar_app(banco: Banco | None = None) -> Flask:
         banco.gravar_meta("pc_visto_em", _agora())
         return jsonify(candidaturas=banco.candidaturas(), relatorio=banco.meta("relatorio"),
                        assinatura=banco.meta("assinatura"), descartes=banco.descartes(),
+                       interesses=banco.interesses(),
                        lacunas_revisao=banco.meta_json("lacunas_revisao"))
 
     @app.put("/api/pc/vagas")

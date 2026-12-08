@@ -61,12 +61,13 @@ A test against LinkedIn showed that only ~15% of the jobs there were in the pipe
 
 Finding the job is half the work; the other half is tracking where I've already applied. A web dashboard (`web/` folder, deployed on Vercel, password-protected) has these tabs:
 
-- **Vagas de hoje** (Today's jobs): the day's "apply now" and "review" jobs, with search, score and "Already applied" and "Discard" buttons (the reason is saved; "Show discarded" shows the count per reason and the list).
+- **Vagas de hoje** (Today's jobs): the day's "apply now" and "review" jobs, with search, score and "Already applied", "Interested" and "Discard" buttons (the reason is saved; "Show discarded" shows the count per reason and the list).
+- **Tenho interesse** (Interested): jobs marked "Interested" to apply to later. They stay saved even after they leave the day's report (flagged "not in today's report"); "Already applied" moves them to Applications, and "Discard" or "Remove" take them off the tab.
 - **Candidaturas** (Applications): the funnel sent → interview → offer / rejected / closed, with send date, days since then and notes. Jobs from outside the report (LinkedIn, company site) are added with "+ Add application".
 - **Lacunas** (Gaps): the `lacunas.py` map — what good jobs ask for that the CV doesn't show, with excerpts from real postings. For each term you mark "I have this" (with where you used it; it goes into a "Put on CV" list) or "It's a real gap".
 - **Coletores** (Collectors): a table per profile with each configured source in the last run: OK, Partial (some searches failed), Empty, Error, No list or Disabled, with jobs collected, jobs in the report, searches, time and the error. It also shows whether the report was generated and warns when the day's run didn't arrive. The data comes from `output/coleta.json` and `output/coleta_intl.json`, written by `screen.py`.
 
-`sincronizar.py` keeps a copy of discards (`output/descartes.json`) and of the gap review (`output/lacunas_revisao.json`) on the PC.
+`sincronizar.py` keeps a copy of discards (`output/descartes.json`), of the jobs marked interested (`output/interesses.json`) and of the gap review (`output/lacunas_revisao.json`) on the PC.
 
 ```
   PC (daily run)                                    Vercel

@@ -12,8 +12,9 @@ Chamado pelo rodar_diario.bat depois da coleta:
    (output/coleta.json e coleta_intl.json), para a aba "Coletores";
 3. baixa as candidaturas registradas no painel para output/candidaturas.json —
    uma cópia de segurança no PC, caso o banco da nuvem se perca — e, do mesmo
-   jeito, as vagas descartadas (output/descartes.json, com o motivo) e a sua
-   avaliação das lacunas (output/lacunas_revisao.json).
+   jeito, as vagas descartadas (output/descartes.json, com o motivo), as
+   marcadas "Tenho interesse" (output/interesses.json) e a sua avaliação das
+   lacunas (output/lacunas_revisao.json).
 
 Uso:
     python sincronizar.py
@@ -142,7 +143,7 @@ def sincronizar(config: dict, nuvem: Nuvem) -> dict:
     copia = out_dir / "candidaturas.json"
     copia.parent.mkdir(parents=True, exist_ok=True)
     copia.write_text(json.dumps(remoto["candidaturas"], ensure_ascii=False, indent=1), encoding="utf-8")
-    for nome in ("descartes", "lacunas_revisao"):
+    for nome in ("descartes", "interesses", "lacunas_revisao"):
         if nome in remoto:  # painel antigo, sem essas rotas: não apaga a cópia anterior
             (out_dir / f"{nome}.json").write_text(json.dumps(remoto[nome], ensure_ascii=False, indent=1),
                                                   encoding="utf-8")
